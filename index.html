@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>음이름과 계이름을 보여주는 피아노 v2.7</title>
+<title>음이름과 계이름을 보여주는 피아노 v2.11</title>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700;900&display=swap" rel="stylesheet">
 <style>
 /* ═══════════════════════════════════════
@@ -374,8 +374,21 @@ h1 {
   background: linear-gradient(180deg, #3a2a14 0%, #2a1c0a 55%, #1c1206 100%) !important;
 }
 
+/* 계이름이 표시된 건반을 눌렀을 때: 주황빛보다 살짝 어둡게 */
+.key.white.has-solfege.pressed {
+  background: linear-gradient(180deg, #e0c8a8 0%, #ead8bc 100%) !important;
+}
+.key.black.has-solfege.pressed {
+  background: linear-gradient(180deg, #120c04 0%, #080400 100%) !important;
+}
+
+/* 두 글자 계이름(솔♯, 시♭ 등)은 원 안에 들어가게 글씨를 줄임 */
+.solfege-badge.long { font-size: 13px !important; letter-spacing: -1px; }
+
 /* 뱃지 숨김 */
 .solfege-badge.hidden { display: none; }
+/* 숫자/계이름 버튼을 모두 끈 상태: 뱃지만 감춤 */
+#piano-keyboard.labels-off .solfege-badge { display: none; }
 
 /* ═══════════════════════════════════════
    악기 & 볼륨
@@ -485,7 +498,7 @@ input[type=range].vol-slider::-webkit-slider-thumb {
 </head>
 <body>
 
-<h1>음이름과 계이름을 보여주는 피아노<span style="font-size:clamp(11px,1.5vw,16px);font-weight:700;color:#b8c8d8;letter-spacing:1px;margin-left:10px;opacity:0.75;vertical-align:middle;">v2.7</span></h1>
+<h1>음이름과 계이름을 보여주는 피아노<span style="font-size:clamp(11px,1.5vw,16px);font-weight:700;color:#b8c8d8;letter-spacing:1px;margin-left:10px;opacity:0.75;vertical-align:middle;">v2.11</span></h1>
 
 <!-- 음계 버튼 -->
 <div class="scale-controls">
@@ -538,7 +551,8 @@ input[type=range].vol-slider::-webkit-slider-thumb {
     </div>
     <div class="label-row">
       <button class="label-btn" id="btn-label-num"    onclick="setLabelMode('number')">숫자</button>
-      <button class="label-btn active" id="btn-label-solfege" onclick="setLabelMode('solfege')">계이름</button>
+      <button class="label-btn" id="btn-label-fixed" onclick="setLabelMode('fixed')">계이름(고정)</button>
+      <button class="label-btn active" id="btn-label-movable" onclick="setLabelMode('movable')">계이름(이동)</button>
       <span style="color:rgba(255,255,255,0.35); font-size:18px; font-weight:100; margin: 0 6px; line-height:1;">|</span>
       <button class="label-btn" id="btn-notename" onclick="toggleNoteName()">음이름</button>
     </div>
@@ -599,20 +613,22 @@ const SCALE_INTERVALS = {
 const TONIC_KOR_WHITE = { C:'다', D:'라', E:'마', F:'바', G:'사', A:'가', B:'나' };
 
 // 검은 건반 tonic 조성명 — 장조용 (이명동음 양쪽 표기)
+// 오선지 그림과 같은 조 이름만 표기.
+// 두 이름이 모두 실제로 쓰이는 조(조표 6개짜리)만 괄호로 함께 표기.
 const TONIC_MAJOR_BLACK = {
-  'C#': '올림다(내림라)',
-  'D#': '내림마(올림라)',
-  'F#': '올림바(내림사)',
-  'G#': '내림가(올림사)',
-  'A#': '내림나(올림가)'
+  'C#': '내림라',
+  'D#': '내림마',
+  'F#': '내림사(올림바)',
+  'G#': '내림가',
+  'A#': '내림나'
 };
-// 검은 건반 tonic 조성명 — 단조용 (이명동음 양쪽 표기)
+// 검은 건반 tonic 조성명 — 단조용
 const TONIC_MINOR_BLACK = {
-  'C#': '올림다(내림라)',
+  'C#': '올림다',
   'D#': '내림마(올림라)',
-  'F#': '올림바(내림사)',
-  'G#': '내림가(올림사)',
-  'A#': '내림나(올림가)'
+  'F#': '올림바',
+  'G#': '올림사',
+  'A#': '내림나'
 };
 
 // 검은 건반 표시명 (액정 표기)
@@ -741,7 +757,71 @@ function updateKeySigImage(scaleType, base) {
 let selectedScaleType = null;
 let tonicLocked       = false;   // true이면 계이름 고정, 건반만 연주
 let currentInstrument = 'classic';
-let labelMode         = 'solfege';  // 'solfege' | 'number'
+let labelMode         = 'movable';  // 'number' | 'fixed' | 'movable' | 'none'
+
+/* ════════════════════════════════════════════════
+   계이름 계산 (고정도법 / 이동도법)
+   - 고정도법: C는 언제나 '도'. 조에 맞는 철자(♯/♭)를 붙임
+   - 이동도법: 장조는 '도', 단조는 '라'에서 시작
+     (화성·가락 단음계에서 올린 음은 ♯ 표시: 솔♯, 파♯)
+════════════════════════════════════════════════ */
+const LETTERS     = ['C','D','E','F','G','A','B'];
+const LETTER_PC   = { C:0, D:2, E:4, F:5, G:7, A:9, B:11 };
+const FIXED_SYL   = { C:'도', D:'레', E:'미', F:'파', G:'솔', A:'라', B:'시' };
+const MINOR_MOVABLE = ['라','시','도','레','미','파','솔'];
+const ACC_SYMBOL  = { '-2':'𝄫', '-1':'♭', '0':'', '1':'♯', '2':'𝄪' };
+
+// 검은 건반 으뜸음의 철자 (오선지 그림의 조와 일치시킴)
+const TONIC_SPELL = {
+  major: { 'C#':'Db', 'D#':'Eb', 'F#':'Gb', 'G#':'Ab', 'A#':'Bb' },
+  minor: { 'C#':'C#', 'D#':'Eb', 'F#':'F#', 'G#':'G#', 'A#':'Bb' },
+};
+
+let scaleLabels = null;   // { number:[], fixed:[], movable:[] }
+
+function buildScaleLabels(scaleType, base, tonicPc) {
+  const isMajor   = (scaleType === 'major');
+  const spelled   = isMajor
+    ? (TONIC_SPELL.major[base] || base)
+    : (TONIC_SPELL.minor[base] || base);
+  const letterIdx = LETTERS.indexOf(spelled[0]);
+  const intervals = SCALE_INTERVALS[scaleType];
+  const natural   = SCALE_INTERVALS.natural;
+
+  const labels = { number: [], fixed: [], movable: [] };
+  intervals.forEach((semi, d) => {
+    labels.number.push(SOLFEGE_NUMBER[d]);
+
+    // 고정도법: 실제 음의 철자
+    const letter = LETTERS[(letterIdx + d) % 7];
+    const pc     = (tonicPc + semi) % 12;
+    let acc = ((pc - LETTER_PC[letter]) % 12 + 12) % 12;
+    if (acc > 6) acc -= 12;
+    labels.fixed.push(FIXED_SYL[letter] + (ACC_SYMBOL[acc] || ''));
+
+    // 이동도법
+    if (isMajor) {
+      labels.movable.push(SOLFEGE[d]);
+    } else {
+      const raised = semi > natural[d];
+      labels.movable.push(MINOR_MOVABLE[d] + (raised ? '♯' : ''));
+    }
+  });
+  return labels;
+}
+
+// 음계 몇 번째 음(degree)인지로 뱃지 글자 결정
+function labelText(degree) {
+  if (!scaleLabels) return '';
+  const mode = (labelMode === 'none') ? 'movable' : labelMode;
+  return scaleLabels[mode][degree];
+}
+
+function applyBadgeText(badge, degree) {
+  const text = labelText(degree);
+  badge.textContent = text;
+  badge.classList.toggle('long', text.length > 1);
+}
 
 /* ════════════════════════════════════════════════
    오디오 엔진 (iOS Safari: lazy init)
@@ -1002,9 +1082,9 @@ function handleTonicSelect(noteName) {
   const intervals = SCALE_INTERVALS[selectedScaleType];
 
   clearBadges();
+  scaleLabels = buildScaleLabels(selectedScaleType, base, tonicIdx % 12);
 
   intervals.forEach((semitones, degree) => {
-    const solfName   = (labelMode === 'number') ? SOLFEGE_NUMBER[degree] : SOLFEGE[degree];
     const isTonic    = (degree === 0);
 
     ALL_NOTES.forEach((n, idx) => {
@@ -1012,7 +1092,8 @@ function handleTonicSelect(noteName) {
       if (diff === semitones) {
         const badge = document.getElementById(`badge-${n.name}`);
         if (!badge) return;
-        badge.textContent = solfName;
+        applyBadgeText(badge, degree);
+        badge.dataset.degree = degree;
         badge.classList.remove('hidden', 'tonic');
         if (isTonic) badge.classList.add('tonic');
         // 해당 건반에 약한 주황빛 배경 적용
@@ -1081,8 +1162,9 @@ function setLcd(l1, l2) {
 function clearBadges() {
   document.querySelectorAll('.solfege-badge').forEach(b => {
     b.classList.add('hidden');
-    b.classList.remove('tonic');
+    b.classList.remove('tonic', 'long');
     b.textContent = '';
+    delete b.dataset.degree;
   });
   document.querySelectorAll('.key.has-solfege').forEach(k => {
     k.classList.remove('has-solfege');
@@ -1112,18 +1194,19 @@ function toggleNoteName() {
 }
 
 function setLabelMode(mode) {
-  labelMode = mode;
-  document.getElementById('btn-label-num').classList.toggle('active', mode === 'number');
-  document.getElementById('btn-label-solfege').classList.toggle('active', mode === 'solfege');
-  // 이미 계이름이 표시 중이면 즉시 다시 그리기
-  if (tonicLocked && selectedScaleType) {
-    const badges = document.querySelectorAll('.solfege-badge:not(.hidden)');
-    const solfegeList = (mode === 'number') ? SOLFEGE_NUMBER : SOLFEGE;
-    badges.forEach(badge => {
-      const currentText = badge.textContent;
-      const fromArr = (mode === 'number') ? SOLFEGE : SOLFEGE_NUMBER;
-      const idx = fromArr.indexOf(currentText);
-      if (idx !== -1) badge.textContent = solfegeList[idx];
+  // 이미 켜진 버튼을 한 번 더 누르면 끄기(토글)
+  labelMode = (labelMode === mode) ? 'none' : mode;
+
+  document.getElementById('btn-label-num').classList.toggle('active', labelMode === 'number');
+  document.getElementById('btn-label-fixed').classList.toggle('active', labelMode === 'fixed');
+  document.getElementById('btn-label-movable').classList.toggle('active', labelMode === 'movable');
+  document.getElementById('piano-keyboard').classList.toggle('labels-off', labelMode === 'none');
+
+  // 표시 중인 뱃지 글자를 새 모드에 맞게 다시 쓰기
+  if (labelMode !== 'none') {
+    document.querySelectorAll('.solfege-badge').forEach(badge => {
+      if (badge.dataset.degree === undefined) return;
+      applyBadgeText(badge, Number(badge.dataset.degree));
     });
   }
 }
